@@ -31,6 +31,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
+import { SanitizePipe } from '../common/pipes/sanitize.pipe.js';
+import { UsePipes } from '@nestjs/common';
+
+@UsePipes(SanitizePipe)
 @ApiTags('Tasks')
 @Controller('tasks')
 @UseGuards(AuthGuard)

@@ -10,6 +10,18 @@ async function bootstrap() {
 
   setupSwagger(app, configService);
 
+  const frontendUrls = configService
+    .get<string>('FRONTEND_URLS', '')
+    .split(',')
+    .map(url => url.trim())
+    .filter(Boolean);
+
+  app.enableCors({
+    origin: frontendUrls,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  });
+
   await app.listen(Number(configService.get<string>('PORT') ?? 3000));
 }
 await bootstrap();

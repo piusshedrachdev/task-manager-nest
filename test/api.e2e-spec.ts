@@ -1,6 +1,6 @@
 import { INestApplication, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { APP_FILTER, APP_PIPE } from '@nestjs/core';
+import { ConfigService, ConfigModule } from '@nestjs/config';
+import { APP_FILTER, APP_PIPE, APP_GUARD } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { hash } from 'bcrypt';
@@ -20,6 +20,8 @@ import { Users } from '../src/users/entities/users.entity.js';
 import { UsersController } from '../src/users/users.controller.js';
 import { UsersService } from '../src/users/users.service.js';
 import { createJWT } from '../src/utils/auth.js';
+
+import {ThrottlerModule, ThrottlerGuard} from '@nestjs/throttler';
 
 const JWT_SECRET = 'e2e-test-secret';
 const PASSWORD = 'Password123';
@@ -83,6 +85,7 @@ const usersRepository = {
     role: 'user',
     ...data,
   })),
+
   save: vi.fn(async (user: StoredUser) => {
     const index = users.findIndex((candidate) => candidate.id === user.id);
 
@@ -266,10 +269,17 @@ function seedData() {
   );
 }
 
+
+let allowedOrigins:string[] = [];
+
+const disallowedOrigin = 'http://notallowed.com';
+
+
 describe('Task Manager API (e2e)', () => {
   let app: INestApplication<App>;
 
   const server = () => request(app.getHttpServer());
+
   const authHeader = (token: string) => ({
     Authorization: `Bearer ${token}`,
   });
@@ -331,6 +341,19 @@ describe('Task Manager API (e2e)', () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
+       imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          envFilePath: '.env.test',
+        }),
+
+        ThrottlerModule.forRoot([
+          {
+            ttl: 60000,
+            limit: 100,
+          },
+        ]),
+      ],
       controllers: [UsersController, ProjectsController, TasksController],
       providers: [
         UsersService,
@@ -348,13 +371,25 @@ describe('Task Manager API (e2e)', () => {
           provide: getRepositoryToken(Task),
           useValue: tasksRepository,
         },
-        {
+
+        /*{
           provide: ConfigService,
           useValue: {
-            getOrThrow: () => JWT_SECRET,
-            get: () => undefined,
+            getOrThrow: (key: string) => {
+              if (key === 'JWT_SECRET') return JWT_SECRET;
+              throw new Error(`Missing configuration: ${key}`);
+            },
+
+            get: (key: string, defaultValue?: string) => {
+              const config: Record<string, string> = {
+                FRONTEND_URLS: allowedOrigins.join(','),
+              };
+
+              return config[key] ?? defaultValue;
+            },
           },
-        },
+        },*/
+
         {
           provide: APP_PIPE,
           useFactory: createValidationPipe,
@@ -363,10 +398,29 @@ describe('Task Manager API (e2e)', () => {
           provide: APP_FILTER,
           useClass: AllExceptionsFilter,
         },
+        {
+          provide: APP_GUARD,
+          useClass: ThrottlerGuard,
+        },
       ],
     }).compile();
 
     app = moduleFixture.createNestApplication();
+
+    const configService = app.get(ConfigService);
+    
+     allowedOrigins = configService
+      .get<string>('FRONTEND_URLS', '')
+      .split(',')
+      .map(url => url.trim())
+      .filter(Boolean);
+
+    app.enableCors({
+      origin: allowedOrigins,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+    });
+
     await app.init();
   });
 
@@ -479,6 +533,7 @@ describe('Task Manager API (e2e)', () => {
 
       expect(response.body.code).toBe('DUPLICATE_RESOURCE');
     });
+
   });
 
   describe('Login', () => {
@@ -819,4 +874,171 @@ describe('Task Manager API (e2e)', () => {
       });
     });
   });
+
+
+
+  // ==========================================
+  // CORS TESTS
+  // ==========================================
+
+  describe('CORS', () => {
+    it.each(allowedOrigins)(
+      'should allow requests from approved origins',
+      async (origin) => {
+        const response = await request(app.getHttpServer())
+          .get('/tasks')
+          .set('Origin', origin);
+
+        expect(
+          response.headers['access-control-allow-origin'],
+        ).toBe(origin);
+      },
+    );
+
+    it('should not allow requests from unapproved origins', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/tasks')
+        .set('Origin', disallowedOrigin);
+
+      console.log('Status:', response.status);
+      console.log(
+        'Access-Control-Allow-Origin:',
+        response.headers['access-control-allow-origin'],
+      );
+
+
+      expect(
+        response.headers['access-control-allow-origin'],
+      ).toBeUndefined();
+    });
+
+    it('should handle preflight OPTIONS requests', async () => {
+      const response = await request(app.getHttpServer())
+        .options('/tasks')
+        .set('Origin', allowedOrigins[0])
+        .set('Access-Control-Request-Method', 'GET');
+
+      expect(response.status).toBe(204);
+
+      expect(
+        response.headers['access-control-allow-origin'],
+      ).toBe(allowedOrigins[0]);
+    });
+  });
+
+  // ==========================================
+  // RATE LIMITING TESTS
+  // ==========================================
+
+  describe('Rate Limiting', () => {
+    it('should reject requests exceeding the configured limit', async () => {
+      // 100 three requests should pass the throttler.
+      // They may still receive 401 from the authentication guard.
+
+      for (let i = 0; i < 100; i++) {
+        const response = await request(app.getHttpServer())
+          .get('/tasks');
+
+        expect(response.status).not.toBe(429);
+      }
+
+      // Fourth request exceeds the limit.
+      await request(app.getHttpServer())
+        .get('/tasks')
+        .expect(429);
+    });
+
+    // registration route
+    it('should return rate limiting error for 5 request within 1 min window', async () =>{
+      let i = 0;
+      while(i < 5){
+        await server().post('/users/register')
+        .send({
+          name: 
+          'New User',
+          email: `user${i}@example.com`,
+          password: PASSWORD,
+        });
+        
+        i++; // increment i
+
+      }
+      
+      await server()
+      .post('/users/register')
+      .send({
+        name: 
+        'New User',
+        email: `user6@example.com`,
+        password: PASSWORD,
+      }).expect(429)
+
+    })
+
+    // login route
+    it('should return rate limiting error for 5 request within 1 min window', async () => {
+      let i = 0;
+      while(i < 5){
+        await server()
+        .post('/users/login')
+        .send({
+          email: 'user@example.com',
+          password: 'WrongPassword1',
+        }).expect(401);
+
+        i++; // increment i
+      }
+
+      await server()
+      .post('/users/login')
+      .send({
+        email: 'user@example.com',
+        password: 'WrongPassword1',
+      })
+      .expect(429);
+    });
+
+  });
+
+  // Input sanitization tests(XSS prevention)
+  describe('Input Sanitization', () => {
+    
+    it('should sanitize project input to prevent XSS attacks', async () => {
+      const maliciousInput = 'Malicious Project<script>alert("XSS")</script>';
+       const response = await server()
+      .post('/projects')
+      .set(authHeader(userToken))
+      .send({ title: maliciousInput })
+      .expect(201);
+
+      // Check that the response contains the sanitized title
+      expect(response.body.title).toBe('Malicious Project');
+      expect(response.body.title).not.toContain('<script>');
+      expect(response.body.title).not.toContain('alert("XSS")');
+    });
+
+  });
+
+
+
+
+  // ==========================================
+  // GLOBAL AUTHENTICATION GUARD TESTS
+  // ==========================================
+
+  describe('Global Authentication Guard', () => {
+    it('should reject requests without an authentication token', async () => {
+      await request(app.getHttpServer())
+        .get('/tasks')
+        .expect(401);
+    });
+
+    it('should reject requests with an invalid authentication token', async () => {
+      await request(app.getHttpServer())
+        .get('/tasks')
+        .set('Authorization', 'Bearer invalid-token')
+        .expect(401);
+    });
+  });
+
 });

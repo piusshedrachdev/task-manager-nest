@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { APP_FILTER, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_PIPE, APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule, type TypeOrmModuleOptions } from '@nestjs/typeorm';
 
@@ -11,6 +11,8 @@ import { UsersModule } from './users/users.module.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { createValidationPipe } from './common/pipes/validation.pipe.js';
 import { validateEnv } from './config/env.validation.js';
+
+import {ThrottlerModule, ThrottlerGuard} from '@nestjs/throttler';
 
 @Module({
   imports: [
@@ -35,6 +37,13 @@ import { validateEnv } from './config/env.validation.js';
       }),
     }),
 
+    ThrottlerModule.forRoot([
+      {
+        ttl: 60000,
+        limit: 100,
+      },
+    ]),
+    
     TasksModule,
 
     ProjectsModule,
@@ -51,6 +60,10 @@ import { validateEnv } from './config/env.validation.js';
     {
       provide: APP_FILTER,
       useClass: AllExceptionsFilter,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
     },
   ],
 })

@@ -10,6 +10,7 @@ import {
     Put,
     UseGuards,
     Req,
+    UsePipes,
 } from '@nestjs/common';
 
 import {
@@ -38,10 +39,13 @@ import {
     ApiTags,
 } from '@nestjs/swagger';
 
+import { SanitizePipe } from '../common/pipes/sanitize.pipe.js';
+
 @ApiTags('Projects')
 @Controller('projects')
 @UseGuards(AuthGuard)
 @ApiBearerAuth()
+@UsePipes(SanitizePipe)
 export class ProjectsController {
     constructor(private readonly service: ProjectsService) {}
 

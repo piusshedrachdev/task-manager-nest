@@ -13,6 +13,10 @@ import {
 
 import { hash, compare } from 'bcrypt';
 
+import sanitizeHtml from 'sanitize-html';
+
+
+
 @Injectable()
 export class UsersService {
   constructor(
@@ -35,12 +39,25 @@ export class UsersService {
     }
 
     const password = await hash(createUserDto.password, 10);
-    const user = this.usersRepository.create({
-      name: createUserDto.name.trim(),
-      email,
-      password,
+
+    // Sanitize the name to prevent XSS attacks
+    const cleanName = sanitizeHtml(createUserDto.name, {
+      allowedTags: [],
+      allowedAttributes: {},
+    }); 
+
+    // Sanitize email to prevent XSS attacks
+    const cleanEmail = sanitizeHtml(email, {
+      allowedTags: [],
+      allowedAttributes: {},
     });
 
+    const user = this.usersRepository.create({
+      name: cleanName,
+      email: cleanEmail,
+      password,
+    });
+    
     await this.usersRepository.save(user);
 
     return { message: 'Account created successfully.' };

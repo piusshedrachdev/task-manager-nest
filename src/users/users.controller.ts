@@ -41,6 +41,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
+import { Throttle } from '@nestjs/throttler';
+
+
 @ApiTags('Users')
 @ApiBearerAuth()
 @Controller('users')
@@ -53,6 +56,7 @@ export class UsersController {
   @ApiCreatedResponse({ type: MessageResponseDto, description: 'Account created' })
   @ApiValidationError()
   @ApiConflictError('An account with this email already exists')
+  @Throttle({default: { ttl: 60000, limit: 5 }})
   async register(@Body() createUserPayload: CreateUserDto) {
     return this.usersService.registerUser(createUserPayload);
   }
@@ -69,6 +73,7 @@ export class UsersController {
   })
   @ApiValidationError()
   @ApiUnauthorizedError('Invalid email or password')
+  @Throttle({default: { ttl: 60000, limit: 5 }})
   async login(@Body() loginCred: LoginDto) {
     return this.usersService.loginUser(loginCred);
   }
